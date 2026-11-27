@@ -1,0 +1,78 @@
+name: sre
+
+services:
+  app:
+    build: ./app
+    container_name: sre-app
+    ports: ["8080:8080"]
+    restart: unless-stopped
+    labels:
+      autoheal.service: app
+
+  loadgen:
+    build: ./app
+    container_name: sre-loadgen
+    command: ["python", "loadgen.py"]
+    environment:
+      TARGET: http://app:8080/orders
+      RPS: "10"
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: sre-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+    ports: ["9090:9090"]
+    depends_on: [app]
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: sre-alertmanager
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+    ports: ["9093:9093"]
+
+  # Only lets the remediator restart containers: no exec, no create, no images.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: sre-docker-proxy
+    environment:
+      CONTAINERS: 1
+      POST: 1
+      ALLOW_RESTARTS: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  remediator:
+    build: ./remediator
+    container_name: sre-remediator
+    environment:
+      DOCKER_URL: http://docker-proxy:2375
+      CONTAINER_PREFIX: sre-
+      COOLDOWN_SECONDS: ${REMEDIATION_COOLDOWN:-120}
+      MAX_RESTARTS_PER_HOUR: ${MAX_RESTARTS_PER_HOUR:-3}
+    ports: ["9095:9095"]
+    depends_on: [docker-proxy]
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: sre-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/sre.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]

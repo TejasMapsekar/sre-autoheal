@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Unit tests (remediator guardrails)
+        run: python -m unittest discover -s tests -v
+      - name: Validate Prometheus config and alert rules
+        run: |
+          docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v2.53.0 check config /etc/prometheus/prometheus.yml
+      - name: Validate Alertmanager config
+        run: |
+          docker run --rm -v "$PWD/alertmanager:/etc/alertmanager:ro" --entrypoint amtool \
+            prom/alertmanager:v0.27.0 check-config /etc/alertmanager/alertmanager.yml
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh
+
+  chaos-e2e:
+    needs: checks
+    runs-on: ubuntu-latest
+    env:
+      REMEDIATION_COOLDOWN: "20"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start the stack
+        run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Inject faults and require automatic recovery
+        run: bash scripts/e2e.sh
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --tail 80 remediator alertmanager app docker-proxy
+          curl -s localhost:9090/api/v1/alerts || true
+      - name: Stop
+        if: always()
+        run: docker compose down -v

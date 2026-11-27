@@ -1,0 +1,23 @@
+route:
+  receiver: remediator
+  group_by: ["alertname", "service"]
+  group_wait: 5s
+  group_interval: 30s
+  repeat_interval: 5m
+  routes:
+    # Escalations go straight to humans; in a real setup this receiver would
+    # be PagerDuty/Opsgenie/Slack. Here it reuses the webhook so it is logged.
+    - matchers: ['severity="page"']
+      receiver: remediator
+
+receivers:
+  - name: remediator
+    webhook_configs:
+      - url: http://remediator:9095/alerts
+        send_resolved: true
+
+inhibit_rules:
+  # If the app is down, its error-rate and latency alerts are noise.
+  - source_matchers: ['alertname="AppUnhealthy"']
+    target_matchers: ['alertname=~"HighErrorRate|HighLatency"']
+    equal: ["service"]

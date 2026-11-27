@@ -1,0 +1,55 @@
+groups:
+  - name: slo
+    rules:
+      # SLO: 99% of /orders requests succeed. These ratios feed the dashboard.
+      - record: slo:orders_errors:ratio_rate1m
+        expr: |
+          sum(rate(http_requests_total{job="app",path="/orders",code=~"5.."}[1m]))
+          /
+          sum(rate(http_requests_total{job="app",path="/orders"}[1m]))
+      - record: slo:orders_latency_p95:seconds
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="app"}[1m])))
+
+  - name: alerts
+    rules:
+      - alert: AppUnhealthy
+        expr: app_healthy{job="app"} == 0 or up{job="app"} == 0
+        for: 15s
+        labels:
+          severity: critical
+          service: app
+        annotations:
+          summary: "orders-api health check failing"
+          runbook_url: "docs/runbooks/app-unhealthy.md"
+
+      - alert: HighErrorRate
+        # 5x the 1% error budget: users are clearly affected.
+        expr: slo:orders_errors:ratio_rate1m > 0.05
+        for: 30s
+        labels:
+          severity: critical
+          service: app
+        annotations:
+          summary: "orders-api error rate {{ $value | humanizePercentage }} (SLO 1%)"
+          runbook_url: "docs/runbooks/high-error-rate.md"
+
+      - alert: HighLatency
+        expr: slo:orders_latency_p95:seconds > 0.5
+        for: 1m
+        labels:
+          severity: warning
+          service: app
+        annotations:
+          summary: "orders-api p95 latency {{ $value | humanizeDuration }} (target 500ms)"
+          runbook_url: "docs/runbooks/high-latency.md"
+
+      - alert: RemediationEscalated
+        expr: increase(remediation_actions_total{action="escalate"}[10m]) > 0
+        labels:
+          severity: page
+          service: remediator
+        annotations:
+          summary: "Automatic remediation gave up - a human must investigate"
+          runbook_url: "docs/runbooks/app-unhealthy.md#when-auto-remediation-escalates"
